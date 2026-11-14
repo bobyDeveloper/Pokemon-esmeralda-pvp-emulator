@@ -1,6 +1,6 @@
 import { createControls } from './controls.js';
 import { createEmulator } from './emulator.js';
-import { saveStorage, romAccess, sha256 } from './storage.js';
+import { saveStorage, saveBackups, romAccess, sha256 } from './storage.js';
 import { Multiplayer } from './multiplayer.js';
 import { Link, readStunServers } from './link.js';
 import { createImmersive } from './immersive.js';
@@ -30,6 +30,8 @@ let lastRomFile = null;
 let lastRomHandle = null;
 let continueExpectedId = null;
 let adminTest = null;
+let backupRomId = null;
+let latestBackup = null;
 const rememberRom = document.querySelector('#remember-rom');
 
 function showMessage(error) {
@@ -71,6 +73,18 @@ function updateSession(state) {
   document.querySelector('#reset-game').disabled = !usable || Boolean(locked);
   document.querySelector('#import-save').disabled = !usable || Boolean(locked);
   document.querySelector('#export-save').disabled = !loaded || busy;
+  const backupButton = document.querySelector('#export-backup');
+  backupButton.hidden = !latestBackup || latestBackup.romId !== state.romId;
+  backupButton.disabled = busy;
+  if (state.romId !== backupRomId) {
+    backupRomId = state.romId; latestBackup = null;
+    if (backupRomId) {
+      const id = backupRomId;
+      saveBackups.latest(id).then(record => {
+        if (backupRomId === id) { latestBackup = record; backupButton.hidden = !record; }
+      }).catch(showMessage);
+    }
+  }
   document.querySelector('#rom-name').textContent = state.romName || 'Ninguna ROM cargada';
   document.querySelector('#session-status').textContent = {
     idle: 'Carga una ROM .gba para comenzar.', loading: 'Preparando el motor…',
@@ -262,13 +276,16 @@ document.querySelector('#sound-enabled').addEventListener('change', event => emu
 document.querySelector('#export-save').addEventListener('click', () => {
   try {
     const { bytes, name } = emulator.exportSave();
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = name;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    downloadSave(bytes, name);
   } catch (error) { showMessage(error); }
+});
+function downloadSave(bytes, name) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+document.querySelector('#export-backup').addEventListener('click', () => {
+  if (latestBackup?.romId === emulator.getState().romId) downloadSave(latestBackup.bytes, 'partida-respaldo.sav');
 });
 
 for (const type of ['pointerdown', 'keydown']) {
@@ -369,19 +386,31 @@ adminTest = createAdminTest({
   canLoad: () => !busy && !link.getState().active && !['loading', 'error'].includes(emulator.getState().status),
   onOpen: () => { controls.releaseAll(); sessionDialog.close(); },
   onGesture: () => { emulator.unlockAudio().catch(showMessage); },
-  loadFiles: async ({ rom, save }) => {
+  inspectRom: async rom => {
+    const id = await sha256(await rom.arrayBuffer());
+    if (id === emulator.getState().romId) await emulator.persist();
+    const local = await saveStorage.get(id);
+    return { local: Boolean(local) };
+  },
+  loadFiles: async ({ rom, save, mode = 'initial' }) => {
     if (busy || link.getState().active) throw new Error('Termina la operación actual y desconecta el cable para cargar la prueba.');
     return perform(async () => {
       const id = await sha256(await rom.arrayBuffer());
-      // Do not replace existing/corrupt progress with a server template. The
-      // normal loader still owns header, battery integrity and chip checks.
+      if (id === emulator.getState().romId) { emulator.pause(); await emulator.persist(); }
       const local = await saveStorage.get(id);
+      if (local && mode === 'initial') throw new Error('Hay una partida local. Elige cómo continuar antes de cargar la plantilla.');
+      if (!local && mode === 'continue') throw new Error('La partida local ya no está disponible. Revisa el almacenamiento del navegador.');
+      if (mode === 'template' && local) latestBackup = await saveBackups.put(id, local.bytes);
+      // The normal loader owns all header/chip/integrity checks. Replacement
+      // requires the dialog's explicit choice AND a committed/read-back backup.
       await emulator.loadRom(rom);
       emulator.pause();
-      if (!local) await emulator.importSave(save);
+      if (mode !== 'continue') await emulator.importSave(save);
       lastRomFile = lastRomHandle = null;
       if (!document.hidden && document.hasFocus()) emulator.resume();
-      return local ? 'Prueba abierta. Se conservó tu partida local.' : 'Prueba abierta con la plantilla. El progreso se guarda localmente.';
+      return mode === 'continue' ? 'Prueba abierta. Se conservó tu partida local.'
+        : local ? 'Plantilla abierta. El respaldo anterior está disponible para exportar en ···.'
+          : 'Prueba abierta con la plantilla. El progreso se guarda localmente.';
     }, { rethrow: true });
   },
 });

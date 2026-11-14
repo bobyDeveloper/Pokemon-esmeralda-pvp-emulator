@@ -1,8 +1,8 @@
-# Emerald PvP · 1.0.0-rc.1
+# Emerald PvP · 1.0.0-rc.2
 
 Emulador GBA web con JavaScript vanilla, Dingbat WASM oficial y una consola morada responsive: Advance SP en vertical y Advance clásica en horizontal. Usa un único Canvas de 240 × 160, guardados locales y cable Link original sobre WebRTC, con salas de dos personas en Netlify Server.
 
-**RC preparado para Deploy Preview.** Las pruebas locales pasan; faltan la validación remota de Admin Test y un combate completo de Pokémon Esmeralda. No se distribuyen juegos ni BIOS propietarios.
+**RC2:** el usuario completó un combate PC ↔ iPhone en RC1, con ralentización extrema. Se reprodujo el límite del lockstep con latencia y se mejoraron inmersión y Admin Test. El objetivo de ~60 FPS durante SIO remoto sigue pendiente con el WASM actual; no se declara una versión final. [Mediciones, causas y límites de RC2](docs/PERFORMANCE-RC2.md). No se distribuyen juegos ni BIOS propietarios.
 
 | Vertical · 390 × 844 | Horizontal · 844 × 390 |
 | --- | --- |
@@ -41,9 +41,11 @@ SHA-256 y otras APIs requieren HTTPS o localhost; HTTP por IP de LAN en un telé
 3. Guardar dentro del juego. IndexedDB persiste la batería cuando cambia, aproximadamente cada dos segundos, y al pausar, cambiar de ROM u ocultar la página. La identidad es el SHA-256 de la ROM; renombrarla no cambia su partida.
 4. **Recordar acceso a esta ROM local** exige autorización explícita. **Continuar** revalida el SHA-256 y solicita permiso o selección del mismo archivo cuando sea necesario. Solo se guarda identidad y, si el navegador lo permite, una referencia de lectura; nunca bytes de ROM. Desmarcar olvida el acceso y conserva los saves.
 5. **⏩** alterna 1x/2x acelerando el scheduler real, con trabajo acotado. A 2x se silencia el audio. Reservar Link fuerza 1x y bloquea fast-forward, cambio de ROM, reset e importación.
-6. **Pantalla completa** oculta elementos secundarios y conserva todos los controles y una salida visible. Usa Fullscreen API si se concede; el fallback CSS usa `100dvh` y safe areas. Safari iPhone no tiene fullscreen nativo garantizado. El mismo botón o Escape permiten salir.
+6. **Pantalla completa** usa el máximo escalado uniforme dentro del viewport, sin los topes de tamaño del modo normal. Conserva todos los controles, proporciones y salida visible. Usa Fullscreen API si se concede; iPhone utiliza CSS con `100dvh` y safe areas. El mismo botón o Escape permiten salir. Desde **Compartir → Añadir a pantalla de inicio** puede abrirse en modo standalone e inmersivo; no hay garantía de ocultar barras de Safari ni de funcionamiento offline.
 
 Los saves admiten 512 B, 8/32/64/128 KiB y un RTC opcional de 16 B, sujetos al chip de la partida vigente. Se comprueban integridad y transacción de escritura. Un registro corrupto se conserva, bloquea el autoguardado y requiere importar explícitamente una copia válida. Sin IndexedDB se informa la limitación y sigue disponible la exportación. No hay save states ni rewind.
+
+Al elegir reemplazar una partida local desde Admin Test, se exige confirmación y un respaldo verificado en IndexedDB antes de importar. **··· → Exportar respaldo anterior .sav** permite recuperarlo incluso tras logout/recarga. La DB v3 conserva los stores anteriores y añade `save-backups`; no borra respaldos automáticamente.
 
 ROMs seleccionadas y progreso permanecen locales; no se suben al backend. Admin Test, opcional, descarga archivos autorizados desde un almacén privado. No sincroniza el progreso. Navegación privada, cuotas, borrado de datos o cierre forzado pueden perder almacenamiento o impedir la última escritura.
 
@@ -97,6 +99,7 @@ Por instancia: 200 conexiones, 8/IP, 100 salas; códigos seguros de 50 bits; men
 | `js/emulator.js`, `storage.js` | Dingbat/MEMFS, scheduler, audio/Link ABI; IndexedDB/SHA-256 |
 | `js/multiplayer.js`, `link.js` | Salas/señalización; negociación RTC y transporte binario |
 | `js/immersive.js`, `admin.js` | Fullscreen/fallback; acceso privado y descargas |
+| `js/diagnostics.js` | Agregados anónimos opcionales; apagados salvo `?diagnostics=1` |
 | `netlify/server/{index,rooms,admin,password}.mjs` | Handler oficial, salas efímeras, autorización y scrypt |
 | `scripts/`, `tests/` | Servidor estático, build/generador de credenciales y QA local |
 
@@ -150,7 +153,7 @@ npx netlify blobs:delete emerald-private-preview admin/health
 
 Solo después, si se dispone de derechos para el uso remoto, las claves de archivos autorizados son `admin/rom` y `admin/save`. La CLI admite el mismo `blobs:set STORE KEY --input RUTA` y `blobs:delete STORE KEY`. No subir ni distribuir ROMs comerciales como parte del RC. `game_test/` sigue ignorado y nunca se lee durante el build.
 
-**Cargar prueba** reutiliza el loader normal. Una partida local válida tiene prioridad sobre la plantilla; una corrupta no se reemplaza automáticamente. El servidor nunca escribe `admin/rom` ni `admin/save`. Logout revoca nuevas lecturas, conservando la emulación y el progreso ya cargados.
+**Cargar prueba** reutiliza el loader normal y explica si falta la ROM o la plantilla .sav; autenticarse no sube archivos. Si hay progreso local válido, se elige explícitamente **Continuar partida local** o **Usar plantilla privada…** con confirmación y respaldo local verificado. Un registro corrupto requiere recuperación explícita. La plantilla remota es de solo lectura; logout revoca nuevas lecturas y conserva la emulación/progreso ya cargados.
 
 ### Seguridad y límites
 
@@ -178,20 +181,20 @@ npm run test:admin
 | Comando | Resultado local |
 | --- | --- |
 | `check` | Sintaxis correcta |
-| `test` | 38/38; hashes oficiales, seguridad, salas, negociación y dos builds idénticos |
-| `build` | 15 archivos permitidos en dist |
+| `test` | 42/42; hashes oficiales, seguridad, salas, negociación y dos builds idénticos |
+| `build` | 19 archivos permitidos en dist |
 | `test:online` | 8/8; WebSockets reales, aislamiento, cuotas y desconexión |
 | `test:link` | 8/8; cuatro diagnósticos MIT, 16 intercambios por ROM, IRQ/EWRAM, stalls, SHA/CRC y retorno individual |
-| `test:experience` | 7/7; 1x/2x, controles, foco/rotación, fullscreen, IndexedDB y build minificado |
-| `test:admin` | 4/4; SDK Blobs real local, texto/binarios, reinicios, revocación y navegador |
+| `test:experience` | 9/9; 1x/2x, controles, foco/rotación, fullscreen, IndexedDB y build minificado |
+| `test:admin` | 5/5; SDK Blobs real local, texto/binarios, reinicios, revocación y navegador |
 
 QA usa el Chrome instalado (`CHROME_PATH` opcional), perfiles aislados y evidencia en `artifacts/`. No instala navegador/framework. El Gamepad de QA es inyectado. Admin usa `@netlify/dev` ya transitivo de la CLI y un sandbox loopback propio con secretos efímeros y archivos legales generados; las unidades de seguridad sí usan mocks. Ninguna suite usa stores personales/cloud ni saves del usuario.
 
-Build: **1.181.933 → 1.139.552 B**, gzip estimado **373.760 B**, Brotli estimado **289.532 B**. esbuild transforma solo JS/CSS propios, sin bundle ni sourcemaps; conserva fuente legible, rutas, núcleo y licencias. No incluye tests, referencias, archivos privados ni variables del entorno. Núcleo diferido hasta cargar ROM; no se solicitan APIs privadas en la primera visita pública. HTTP revalida rutas estables, sin service worker ni `immutable`; conserva CSP WASM/WebSocket y MIME `application/wasm`.
+Build: **1.220.719 → 1.170.687 B**, gzip estimado **396.698 B**, Brotli estimado **311.920 B**, 19 assets permitidos. esbuild transforma solo JS/CSS propios, sin bundle ni sourcemaps; conserva rutas, núcleo y licencias. No incluye tests, referencias, archivos privados ni secretos. Núcleo diferido, HTTP con revalidación, CSP/MIME conservados. Los nuevos assets son diagnóstico, manifest e iconos; no se presenta el aumento de bytes como mejora de rendimiento.
 
-Chrome local, cinco cargas del build con caché HTTP vaciada: documento **54,7–219,3 ms**, mediana **163,5 ms**; solicitud de arranque a frame diagnóstico **35,6–522,3 ms**, mediana **37,9 ms** (la primera incluye compilación fría). No son mediciones de red móvil/CDN. Una comparación histórica empeoró de 163 a 233 ms pese a reducir bytes; no se afirma que minificar mejore automáticamente la carga. Este cierre no añade optimizaciones funcionales.
+Medición histórica RC1: cinco cargas locales dieron documento 54,7–219,3 ms (mediana 163,5) y arranque a frame 35,6–522,3 ms (mediana 37,9). Otra comparación previa empeoró de 163 a 233 ms pese a reducir bytes. No son mediciones móviles/CDN ni prueba de que minificar acelere la carga. RC2 separa compilación fría, ejecución caliente y espera Link; véase el informe.
 
-Auditoría npm: **0 vulnerabilidades de producción**; árbol de desarrollo con **15 avisos (13 moderados, 2 bajos)** en dependencias de la CLI. No se aplica `audit fix --force`: propone degradar Netlify CLI a una versión incompatible con Server. Pendiente actualización compatible del proveedor.
+Última auditoría npm, RC1: 0 vulnerabilidades de producción y 15 avisos de desarrollo (13 moderados, 2 bajos) en dependencias de la CLI. RC2 no añade dependencias ni aplica `audit fix --force`, que proponía degradar la CLI requerida por Server.
 
 ## Licencias y procedencia
 
@@ -199,23 +202,14 @@ Auditoría npm: **0 vulnerabilidades de producción**; árbol de desarrollo con 
 
 Los cuatro [diagnósticos Link originales](tests/fixtures/link/README.md) conservan hashes y [licencia MIT](tests/fixtures/link/LICENSE). El harness carga esos programas sin cabecera en MEMFS aislado; la validación de producción no se debilita. No se incluyen ROMs comerciales ni BIOS. Proyecto independiente, sin afiliación con Nintendo, Game Freak o The Pokémon Company.
 
-## Preparar Deploy Preview y actualizar PR #1
+## Validar RC2
 
-`netlify.toml`: Node 24, build `npm run build`, publicación `dist/`, Server `/api/*`, escala máxima 1. No hay rewrite SPA que oculte la API. Las salas son efímeras: reinicios/despliegues pierden membresías; instancias solapadas durante reemplazos pueden devolver `ROOM_NOT_FOUND` incluso con ese máximo. Netlify Server está en Early Access.
+`netlify.toml`: Node 24, build `npm run build`, publicación `dist/`, Server `/api/*`, escala máxima 1. No hay rewrite SPA. Las salas siguen siendo efímeras: reinicios, despliegues o reemplazos pueden perder membresías incluso con ese máximo.
 
-1. Revisar `git branch --show-current`, `git status --short`, `git diff --check` y `git diff`; debe mantenerse `feat/online-pvp`. Inspeccionar también los archivos nuevos. No incluir `.env*`, `game_test/`, ROMs/saves personales ni `artifacts/`.
-2. El trabajo de las fases A/B sigue pendiente de commit, incluidos módulos/tests nuevos: conservarlo completo. Tras revisión, **el usuario** puede preparar estos archivos públicos:
-   ```sh
-   git add .gitignore AGENTS.md README.md package.json package-lock.json netlify.toml public netlify/server scripts tests docs
-   git diff --cached --check
-   git diff --cached --stat
-   git diff --cached
-   git commit -m "chore: prepare Emerald PvP 1.0.0-rc.1"
-   git push origin feat/online-pvp
-   ```
-3. Ese push actualizará el [PR #1 existente](https://github.com/bobyDeveloper/Pokemon-esmeralda-pvp-emulator/pull/1) si su head sigue siendo esta rama del repositorio; comprobar base `main` y head antes. No crear otro PR, tag, force-push ni merge. Título sugerido: **Emerald PvP 1.0.0-rc.1: experiencia, Link y Admin Test privado**. Descripción: resumir A/B, resultados de la tabla y validaciones pendientes.
-4. Configurar las cuatro variables de preview, manteniendo Admin desactivado en producción. Revisar el Deploy Preview del PR tras el push autorizado; comprobar frontend, `/api/health`, salas de dos clientes, WASM/CSP y diagnóstico `health.txt` antes de usar archivos privados.
+Con Netlify Dev y preview locales activos, `npm run bench:link` prueba RTT añadidos de 0/10/30/80 ms. Guarda evidencia en `artifacts/`, sin usar archivos personales ni servicios remotos. [Comandos y definiciones de las métricas](docs/PERFORMANCE-RC2.md#reproducir).
 
-**Pendiente antes de declarar v1.0.0 final:** Safari iPhone, Android físicos, audio/safe areas, suspensión/reanudación móvil, Gamepad físico, NAT distintos, cookies HTTPS/Blobs remoto y latencia/streams/CDN reales. Para el combate: usar dos ROMs locales con SHA-256 idéntico y saves propios con acceso al Club Cable, conectar sala y cable en ambos, completar un combate, salir normalmente y comprobar exportación/recarga de cada save. Los diagnósticos no sustituyen esa prueba.
+En un mismo build RC2, abrir `?diagnostics=1` en ambos dispositivos y pulsar **Reiniciar medidas** al iniciar cada tramo. **Copiar métricas** exporta solo agregados sin ROM/save/nombres/credenciales. No confundir FPS de RAF con GBA. Los sondeos RTT son opcionales y se negocian fuera del protocolo del núcleo.
 
-No se ejecutaron commits, pushes, tags, subidas cloud ni despliegues durante la auditoría.
+Para validar un Deploy Preview manual: revisar el diff en `feat/online-pvp`, ejecutar las siete verificaciones, mantener Admin desactivado en producción y aplicar el procedimiento privado de `health.txt` de arriba. No se modificaron secretos ni se ejecutaron subidas, despliegues, commits o pushes.
+
+Pendientes: perfilado del iPhone original, Android físicos, audio, safe areas/Home Screen, suspensión, Gamepad físico, NAT distintos y repetir el combate completo en RC2. El combate de RC1 fue confirmado por el usuario; los diagnósticos de esta sesión no equivalen a esa prueba. El techo Link con latencia requiere una decisión de núcleo separada; no se modificó ni recompiló Dingbat.

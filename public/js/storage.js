@@ -1,6 +1,7 @@
 const DATABASE_NAME = 'emerald-pvp';
 const STORE_NAME = 'saves';
 const ACCESS_STORE = 'local-access';
+const BACKUP_STORE = 'save-backups';
 let databasePromise;
 
 export async function sha256(bytes) {
@@ -14,10 +15,14 @@ export async function sha256(bytes) {
 function openDatabase() {
   if (!databasePromise) {
     databasePromise = new Promise((resolve, reject) => {
-      const request = indexedDB.open(DATABASE_NAME, 2);
+      const request = indexedDB.open(DATABASE_NAME, 3);
       request.onupgradeneeded = () => {
         if (!request.result.objectStoreNames.contains(STORE_NAME)) request.result.createObjectStore(STORE_NAME, { keyPath: 'romId' });
         if (!request.result.objectStoreNames.contains(ACCESS_STORE)) request.result.createObjectStore(ACCESS_STORE);
+        if (!request.result.objectStoreNames.contains(BACKUP_STORE)) {
+          const backups = request.result.createObjectStore(BACKUP_STORE, { keyPath: 'id' });
+          backups.createIndex('by-rom-time', ['romId', 'updatedAt']);
+        }
       };
       request.onerror = () => reject(new Error('No se pudo abrir el almacenamiento local.', { cause: request.error }));
       request.onblocked = () => reject(new Error('Cierra otras pestañas de Emerald PVP para abrir el almacenamiento.'));
@@ -77,4 +82,30 @@ export const romAccess = {
   get: () => transaction('readonly', store => store.get('last'), ACCESS_STORE),
   put: record => transaction('readwrite', store => store.put(record, 'last'), ACCESS_STORE),
   remove: () => transaction('readwrite', store => store.delete('last'), ACCESS_STORE),
+};
+
+async function verifiedBackup(record) {
+  if (!record) return null;
+  if (!(record.bytes instanceof Uint8Array) || await sha256(record.bytes) !== record.checksum) {
+    throw new Error('El respaldo local no supera la verificación de integridad. No reemplaces la partida.');
+  }
+  return record;
+}
+
+// Append-only battery backups, kept independently of Admin auth and ROM access.
+// No ROM bytes, no automatic deletion, and no overwrite until read-back succeeds.
+export const saveBackups = {
+  async put(romId, bytes) {
+    const copy = bytes.slice();
+    const record = { id: crypto.randomUUID(), romId, bytes: copy, checksum: await sha256(copy), updatedAt: Date.now() };
+    await transaction('readwrite', store => store.put(record), BACKUP_STORE);
+    const saved = await verifiedBackup(await transaction('readonly', store => store.get(record.id), BACKUP_STORE));
+    if (!saved || saved.checksum !== record.checksum) throw new Error('No se pudo verificar el respaldo. La partida no se reemplazó.');
+    return saved;
+  },
+  async latest(romId) {
+    const range = IDBKeyRange.bound([romId, 0], [romId, Number.MAX_SAFE_INTEGER]);
+    const cursor = await transaction('readonly', store => store.index('by-rom-time').openCursor(range, 'prev'), BACKUP_STORE);
+    return verifiedBackup(cursor?.value);
+  },
 };

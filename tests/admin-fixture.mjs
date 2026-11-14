@@ -14,7 +14,7 @@ export async function adminFixture() {
   await mkdir(resolve(root, 'netlify/server'), { recursive: true });
   for (const name of ['index', 'rooms', 'admin', 'password']) await copyFile(resolve(`netlify/server/${name}.mjs`), resolve(root, `netlify/server/${name}.mjs`));
   for (const folder of ['js', 'core']) await mkdir(resolve(root, `public/${folder}`), { recursive: true });
-  const assets = ['index.html', 'style.css', ...['main', 'controls', 'emulator', 'storage', 'multiplayer', 'link', 'immersive', 'admin'].map(name => `js/${name}.js`),
+  const assets = ['index.html', 'style.css', 'app.webmanifest', 'icon.svg', 'icon.png', ...['main', 'controls', 'emulator', 'storage', 'multiplayer', 'link', 'immersive', 'admin', 'diagnostics'].map(name => `js/${name}.js`),
     ...['em.js', 'em.wasm', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md'].map(name => `core/${name}`)];
   for (const name of assets) await copyFile(resolve('public', name), resolve(root, 'public', name));
   await writeFile(resolve(root, 'netlify.toml'), '[build]\npublish = "public"\n[server]\npath = "/api/*"\n');

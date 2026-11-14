@@ -1,6 +1,6 @@
 {
   "name": "emerald-pvp",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "private": true,
   "description": "Consola GBA con Dingbat, guardados locales y salas de señalización WebSocket.",
   "type": "module",
@@ -12,12 +12,13 @@
     "dev:online": "netlify dev",
     "build": "node scripts/build.mjs",
     "preview": "node scripts/dev.mjs --dist",
-    "check": "node --check public/js/main.js && node --check public/js/controls.js && node --check public/js/emulator.js && node --check public/js/storage.js && node --check public/js/multiplayer.js && node --check public/js/link.js && node --check public/js/immersive.js && node --check public/js/admin.js && node --check netlify/server/index.mjs && node --check netlify/server/rooms.mjs && node --check netlify/server/admin.mjs && node --check netlify/server/password.mjs && node --check scripts/admin-password.mjs && node --check scripts/dev.mjs && node --check scripts/build.mjs",
-    "test": "node --test tests/core.test.mjs tests/rooms.test.mjs tests/link.test.mjs tests/build.test.mjs tests/admin.test.mjs",
+    "check": "node --check public/js/main.js && node --check public/js/controls.js && node --check public/js/emulator.js && node --check public/js/storage.js && node --check public/js/multiplayer.js && node --check public/js/link.js && node --check public/js/immersive.js && node --check public/js/admin.js && node --check public/js/diagnostics.js && node --check netlify/server/index.mjs && node --check netlify/server/rooms.mjs && node --check netlify/server/admin.mjs && node --check netlify/server/password.mjs && node --check scripts/admin-password.mjs && node --check scripts/dev.mjs && node --check scripts/build.mjs",
+    "test": "node --test tests/core.test.mjs tests/rooms.test.mjs tests/link.test.mjs tests/build.test.mjs tests/admin.test.mjs tests/diagnostics.test.mjs",
     "test:online": "node --test tests/multiplayer.integration.test.mjs",
     "test:link": "node --test tests/link.browser.test.mjs",
     "test:experience": "node --test tests/experience.browser.test.mjs",
     "test:admin": "node --test tests/admin.integration.test.mjs",
+    "bench:link": "node tests/performance.browser.mjs",
     "admin:password": "node scripts/admin-password.mjs"
   },
   "dependencies": {

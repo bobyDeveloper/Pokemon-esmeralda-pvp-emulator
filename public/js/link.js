@@ -1,3 +1,5 @@
+import { diagnostics as defaultDiagnostics } from './diagnostics.js';
+
 const SIGNAL_BYTES = 15000; // Leaves room for Multiplayer's request envelope.
 const QUEUE_BYTES = 262144;
 const BINARY_HIGH_WATER = 131072;
@@ -21,13 +23,14 @@ export function readStunServers(storage = globalThis.localStorage) {
 
 /** One RTC/SIO session over the existing room. No ROMs, states or inputs cross it. */
 export class Link extends EventTarget {
-  constructor({ multiplayer, emulator, iceServers = [], createPeerConnection = options => new RTCPeerConnection(options) }) {
+  constructor({ multiplayer, emulator, iceServers = [], createPeerConnection = options => new RTCPeerConnection(options), diagnostics = defaultDiagnostics }) {
     super();
     if (iceServers.some(server => Object.keys(server).some(key => key !== 'urls')
       || (Array.isArray(server.urls) ? server.urls : [server.urls]).some(url => typeof url !== 'string' || !/^stuns?:/i.test(url)))) {
       throw new Error('Solo se admite configuración STUN, sin TURN.');
     }
     this.multiplayer = multiplayer;
+    this.diagnostics = diagnostics;
     this.emulator = emulator;
     this.iceServers = iceServers;
     this.createPeerConnection = createPeerConnection;
@@ -222,6 +225,15 @@ export class Link extends EventTarget {
     const session = this.session;
     if (!session || data.session !== session.id) return; // Ignore stale pairings.
     const pc = session.pc;
+    if (data.t === 'diagnostic-ready' || data.t === 'diagnostic-ack') {
+      // Older clients ignore these optional WS capabilities. Do not send them
+      // DataChannel text unless they explicitly acknowledge support.
+      if (data.t === 'diagnostic-ready' || session.diagnosticRequested) session.diagnosticReady = true;
+      if (data.t === 'diagnostic-ready' && !session.diagnosticAcked) {
+        session.diagnosticAcked = true; this.queueSignal({ t: 'diagnostic-ack', session: session.id });
+      }
+      return;
+    }
     if (data.t === 'ice') {
       for (const candidate of Array.isArray(data.c) ? data.c : [data.c]) {
         if (candidate !== null && (!candidate || typeof candidate.candidate !== 'string')) throw new Error('Candidato ICE inválido.');
@@ -273,6 +285,7 @@ export class Link extends EventTarget {
     channel.addEventListener('message', event => {
       if (this.session !== session || this.closing) return;
       try {
+        if (typeof event.data === 'string' && this.diagnosticMessage(session, event.data)) return;
         if (!(event.data instanceof ArrayBuffer) || !event.data.byteLength || event.data.byteLength > 65536) throw new Error('Paquete binario Link inválido.');
         const bytes = new Uint8Array(event.data);
         if (!session.attached) {
@@ -305,6 +318,18 @@ export class Link extends EventTarget {
         },
       });
       session.attached = true;
+      if (this.diagnostics) {
+        session.diagnosticRequested = true;
+        this.queueSignal({ t: 'diagnostic-ready', session: session.id });
+        session.pingSequence = 0;
+        session.pingTimer = setInterval(() => {
+          if (this.session !== session || this.closing || !session.diagnosticReady || session.channel.readyState !== 'open') return;
+          this.diagnostics.transport(session.binaryBytes, session.binary.length, session.channel.bufferedAmount);
+          if (session.ping && performance.now() - session.ping.at < 5000) return;
+          session.ping = { id: ++session.pingSequence, at: performance.now() };
+          session.channel.send(`emerald:diagnostic:ping:${session.ping.id}`);
+        }, 1000);
+      }
       session.handshakeDeadline = setTimeout(() => {
         if (this.session === session && this.emulator.getState().link === 'handshake') this.fail(new Error('El rival no completó el handshake SIO.'));
       }, 15000);
@@ -324,6 +349,7 @@ export class Link extends EventTarget {
     if (session.binaryBytes + bytes.length > BINARY_QUEUE_BYTES) throw new Error('La conexión Link no puede vaciar su cola de salida.');
     session.binary.push(bytes);
     session.binaryBytes += bytes.length;
+    this.diagnostics?.transport(session.binaryBytes, session.binary.length, session.channel.bufferedAmount);
     this.flushBinary(session);
   }
 
@@ -335,6 +361,24 @@ export class Link extends EventTarget {
       session.binary.shift();
       session.binaryBytes -= bytes.length;
     }
+    this.diagnostics?.transport(session.binaryBytes, session.binary.length, channel?.bufferedAmount ?? 0);
+  }
+
+  diagnosticMessage(session, text) {
+    // A bounded, separate application probe. Never feed text into Dingbat and
+    // never add timestamps/headers to its original binary byte stream.
+    if (!session.diagnosticReady) return false;
+    const match = /^emerald:diagnostic:(ping|pong):(\d{1,10})$/.exec(text);
+    if (!match) return false;
+    const now = performance.now();
+    if (match[1] === 'ping') {
+      if (now - (session.lastDiagnostic ?? -1000) < 500) return true;
+      session.lastDiagnostic = now;
+      session.channel.send(`emerald:diagnostic:pong:${match[2]}`);
+    } else if (session.ping?.id === Number(match[2])) {
+      this.diagnostics?.rtt(now - session.ping.at); session.ping = null;
+    }
+    return true;
   }
 
   fail(error) { void this.disconnect(`Error del núcleo o transporte Link: ${error.message}`, { error: true }); }
@@ -368,6 +412,7 @@ export class Link extends EventTarget {
     this.notify();
     const cleanup = () => {
       if (session) {
+        clearInterval(session.pingTimer);
         clearTimeout(session.deadline);
         clearTimeout(session.handshakeDeadline);
         clearTimeout(session.disconnected);

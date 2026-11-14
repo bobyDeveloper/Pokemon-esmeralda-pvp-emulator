@@ -11,8 +11,8 @@ if (dirname(output) !== resolve(root) || output === resolve(root)) throw new Err
 try { if ((await lstat(output)).isSymbolicLink()) throw new Error('dist must not be a symlink'); }
 catch (error) { if (error.code !== 'ENOENT') throw error; }
 await rm(output, { recursive: true, force: true });
-const js = ['main', 'controls', 'emulator', 'storage', 'multiplayer', 'link', 'immersive', 'admin'].map(name => `js/${name}.js`);
-const files = ['index.html', 'style.css', ...js, ...['em.js', 'em.wasm', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md'].map(name => `core/${name}`)];
+const js = ['main', 'controls', 'emulator', 'storage', 'multiplayer', 'link', 'immersive', 'admin', 'diagnostics'].map(name => `js/${name}.js`);
+const files = ['index.html', 'style.css', 'app.webmanifest', 'icon.svg', 'icon.png', ...js, ...['em.js', 'em.wasm', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md'].map(name => `core/${name}`)];
 const sizes = {};
 for (const name of files) {
   const source = await readFile(resolve(root, 'public', name));

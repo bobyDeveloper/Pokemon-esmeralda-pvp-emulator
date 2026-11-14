@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { writeFile, readFile, mkdtemp } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { adminFixture } from './admin-fixture.mjs';
 import { startBrowser, cdpSocket, page, until } from './browser.mjs';
@@ -66,7 +66,47 @@ test('private Admin Test with official Netlify Dev, real SDK/local Blobs and the
     await fixture.restart();
     assert.equal((await request('session', session)).status, 401);
   });
-  await t.test('lock menu loads one emulator, keeps local progress/template immutable and can still create rooms', async () => {
+  await t.test('missing ROM/save and invalid or incomplete saves explain the problem without starting the core', async () => {
+    await fixture.store().delete('admin/rom'); await fixture.store().delete('admin/save');
+    const browser = await startBrowser(), control = await cdpSocket(browser.address);
+    let client;
+    try {
+      client = await page(browser, true, fixture.origin);
+      await until(client, "document.querySelector('#admin-open')");
+      await client.evaluate("import('/js/main.js').then(app => { window.app = app; document.querySelector('#admin-open').click(); })");
+      await client.evaluate(`document.querySelector('#admin-password').value = ${JSON.stringify(fixture.password)}; document.querySelector('#admin-login').requestSubmit()`);
+      await until(client, "document.querySelector('#admin-status').textContent.includes('Faltan la ROM de prueba y la plantilla .sav')");
+      assert.equal(await client.evaluate('app.emulator.getState().romId'), null);
+      await fixture.store().set('admin/rom', gbaProbe().buffer);
+      await client.evaluate("document.querySelector('#admin-open').click()");
+      await until(client, "!document.querySelector('#admin-load').disabled");
+      await client.evaluate("document.querySelector('#admin-load').click()");
+      await until(client, "document.querySelector('#admin-status').textContent.includes('Falta la plantilla .sav') && !document.querySelector('#admin-load').disabled");
+      assert.equal(await client.evaluate('app.emulator.getState().romId'), null);
+      await fixture.store().set('admin/save', new Uint8Array(513).buffer);
+      await client.evaluate("document.querySelector('#admin-load').click()");
+      await until(client, "document.querySelector('#admin-status').textContent.includes('tamaño válido')");
+      assert.equal(await client.evaluate('app.emulator.getState().romId'), null);
+      // A synthetic response tests the client's byte-count validation only;
+      // authenticated SDK streaming is independently tested above.
+      await client.evaluate(`(() => {
+        window.originalFetch = window.fetch;
+        window.fetch = (url, options) => String(url) === '/api/admin/save'
+          ? Promise.resolve(new Response(new Uint8Array(512), { headers: { 'Content-Length': '1024' } })) : originalFetch(url, options);
+        document.querySelector('#admin-load').click();
+      })()`);
+      await until(client, "document.querySelector('#admin-status').textContent.includes('incompleta')");
+      assert.equal(await client.evaluate('app.emulator.getState().romId'), null);
+      await client.evaluate('window.fetch = originalFetch');
+      assert.deepEqual(client.errors, []);
+    } finally {
+      await client?.evaluate('app?.emulator.destroy()').catch(() => {}); await client?.close().catch(() => {});
+      await control.call('Browser.close').catch(() => {}); control.socket.close(); browser.child.kill();
+      await fixture.store().set('admin/rom', gbaProbe().buffer);
+      await fixture.store().set('admin/save', new Uint8Array(32768).fill(0x11).buffer);
+    }
+  });
+  await t.test('explicit local/template choice, verified backup, recovery after logout and unchanged private template', async () => {
     const browser = await startBrowser(), control = await cdpSocket(browser.address);
     let client, guest;
     try {
@@ -85,8 +125,29 @@ test('private Admin Test with official Netlify Dev, real SDK/local Blobs and the
       await client.call('Page.reload');
       await until(client, "document.readyState === 'complete' && document.querySelector('#connect-link')");
       await client.evaluate("import('/js/main.js').then(module => { window.app = module; })");
+      await until(client, "!document.querySelector('#admin-save-choice').hidden && !document.querySelector('#admin-continue').disabled");
+      assert.equal(await client.evaluate('app.emulator.getState().romId'), null, 'local progress requires an explicit choice after reload');
+      await client.evaluate("document.querySelector('#admin-continue').click()");
       await until(client, "app.emulator.getState().status === 'running' && !document.querySelector('#admin-panel').open");
       assert.equal(await client.evaluate('app.emulator.exportSave().bytes.every(byte => byte === 0x33)'), true);
+      await client.evaluate("document.querySelector('#admin-open').click()");
+      await until(client, "!document.querySelector('#admin-load').disabled");
+      await client.evaluate("document.querySelector('#admin-load').click()");
+      await until(client, "!document.querySelector('#admin-save-choice').hidden && !document.querySelector('#admin-template').disabled");
+      await client.evaluate("document.querySelector('#admin-template').click()");
+      assert.equal(await client.evaluate("document.querySelector('#admin-replace').disabled"), true);
+      assert.equal(await client.evaluate('app.emulator.exportSave().bytes.every(byte => byte === 0x33)'), true);
+      await client.evaluate(`import('/js/storage.js').then(s => {
+        window.backups = s.saveBackups; window.originalBackupPut = backups.put;
+        backups.put = async () => { throw new Error('No se pudo verificar el respaldo de prueba.'); };
+        document.querySelector('#admin-replace-consent').click(); document.querySelector('#admin-replace').click();
+      })`);
+      await until(client, "document.querySelector('#admin-status').textContent.includes('verificar el respaldo') && !document.querySelector('#admin-replace').disabled");
+      assert.equal(await client.evaluate('app.emulator.exportSave().bytes.every(byte => byte === 0x33)'), true, 'failed backup cannot overwrite current progress');
+      await client.evaluate("backups.put = originalBackupPut; document.querySelector('#admin-replace').click()");
+      await until(client, "!document.querySelector('#admin-panel').open && app.emulator.getState().status === 'running'");
+      assert.equal(await client.evaluate('app.emulator.exportSave().bytes.every(byte => byte === 0x77)'), true);
+      assert.equal(await client.evaluate('backups.latest(app.emulator.getState().romId).then(r => r.bytes.every(b => b === 0x33))'), true);
       const endpoint = new URL('/api/signal', fixture.origin);
       guest = new Multiplayer(endpoint);
       await client.evaluate('app.multiplayer.createRoom()');
@@ -100,11 +161,32 @@ test('private Admin Test with official Netlify Dev, real SDK/local Blobs and the
       await until(client, "document.querySelector('#admin-status').textContent.includes('revocada')");
       assert.equal(await client.evaluate("sessionStorage.getItem('emerald:admin:active')"), null);
       assert.equal(await client.evaluate('app.emulator.getState().romId !== null'), true, 'logout does not destroy already loaded local progress');
+      // Backup remains recoverable after auth is revoked, as a real .sav download.
+      const downloadDir = await mkdtemp(resolve('artifacts/admin-backup-export-'));
+      const localRom = resolve(downloadDir, 'restore.gba'); await writeFile(localRom, gbaProbe());
+      await client.call('Page.reload');
+      await until(client, "document.querySelector('#connect-link')");
+      await client.evaluate("import('/js/main.js').then(module => { window.app = module; })");
+      assert.equal(await client.evaluate("sessionStorage.getItem('emerald:admin:active')"), null);
+      const { root } = await client.call('DOM.getDocument');
+      const { nodeId } = await client.call('DOM.querySelector', { nodeId: root.nodeId, selector: '#rom-file' });
+      await client.call('DOM.setFileInputFiles', { nodeId, files: [localRom] });
+      await until(client, "app.emulator.getState().status === 'running' && !document.querySelector('#export-backup').hidden");
+      assert.equal(await client.evaluate('app.emulator.exportSave().bytes.every(b => b === 0x77)'), true);
+      await control.call('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir });
+      await client.evaluate("document.querySelector('#admin-panel').close(); document.querySelector('#session-toggle').click(); document.querySelector('#export-backup').click()");
+      let downloaded;
+      for (let i = 0; i < 50 && !downloaded; i++) {
+        try { downloaded = await readFile(resolve(downloadDir, 'partida-respaldo.sav')); }
+        catch { await new Promise(r => setTimeout(r, 100)); }
+      }
+      assert.deepEqual(downloaded, Buffer.alloc(32768, 0x33));
       assert.deepEqual(new Uint8Array(await fixture.store().get('admin/save', { type: 'arrayBuffer' })), new Uint8Array(32768).fill(0x77));
       assert.deepEqual(client.errors, []);
       await writeFile(resolve('artifacts/admin-browser-results.json'), JSON.stringify({ localNetlifyDev: true, textDiagnostic: true,
         authenticatedBinary: true, restart: true, logoutRevoked: true, localProgressPreserved: true, templateReadOnly: true,
-        singleCanvas: true, roomSmoke: true, browser: await control.call('Browser.getVersion') }, null, 2));
+        singleCanvas: true, roomSmoke: true, explicitChoice: true, failedBackupPreserved: true, backupExportAfterLogout: true,
+        browser: await control.call('Browser.getVersion') }, null, 2));
     } finally {
       guest?.disconnect();
       await client?.evaluate('app?.emulator.destroy(); app?.multiplayer.disconnect()').catch(() => {});

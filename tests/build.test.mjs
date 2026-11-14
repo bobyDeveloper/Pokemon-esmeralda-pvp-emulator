@@ -22,8 +22,8 @@ test('production build is reproducible, bounded to public assets and preserves t
   const first = await manifest();
   await build();
   assert.deepEqual(await manifest(), first);
-  assert.equal(Object.keys(first).length, 15);
-  assert.ok(Object.keys(first).every(name => /^(dist\/)?(index\.html|style\.css|js\/[\w-]+\.js|core\/(em\.js|em\.wasm|README\.md|LICENSE|THIRD_PARTY_NOTICES\.md))$/.test(name)));
+  assert.equal(Object.keys(first).length, 19);
+  assert.ok(Object.keys(first).every(name => /^(dist\/)?(index\.html|style\.css|app\.webmanifest|icon\.(svg|png)|js\/[\w-]+\.js|core\/(em\.js|em\.wasm|README\.md|LICENSE|THIRD_PARTY_NOTICES\.md))$/.test(name)));
   for (const name of ['em.js', 'em.wasm', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md']) {
     assert.deepEqual(await read(`dist/core/${name}`), await read(`public/core/${name}`));
   }
@@ -41,6 +41,10 @@ test('build keeps module/WASM paths, native Canvas and CSP without publishing pr
   assert.match(config, /must-revalidate/);
   assert.match(config, /application\/wasm/);
   assert.ok((await read('dist/style.css')).length < (await read('public/style.css')).length);
+  const app = JSON.parse((await read('dist/app.webmanifest')).toString());
+  assert.equal(app.display, 'standalone'); assert.equal(app.scope, '/');
+  assert.ok(app.icons.every(icon => /^\/icon\.(png|svg)$/.test(icon.src)));
+  assert.match(html, /apple-mobile-web-app-capable/);
 });
 test('build never contains server secrets, private directories or server-side credentials', async () => {
   const paths = Object.keys(await manifest());

@@ -46,7 +46,7 @@ test('the real core compiles as valid WebAssembly', async () => {
 });
 
 test('the local server serves WASM and JS with MIME and CSP compatible with Netlify', async () => {
-  for (const [path, type] of [['/', 'text/html'], ['/core/em.wasm', 'application/wasm'], ['/core/em.js', 'text/javascript'], ['/js/emulator.js', 'text/javascript'], ['/js/storage.js', 'text/javascript']]) {
+  for (const [path, type] of [['/', 'text/html'], ['/core/em.wasm', 'application/wasm'], ['/core/em.js', 'text/javascript'], ['/js/emulator.js', 'text/javascript'], ['/js/storage.js', 'text/javascript'], ['/app.webmanifest', 'application/manifest+json']]) {
     const response = await fetch(`${origin}${path}`);
     assert.equal(response.status, 200, path);
     assert.ok(response.headers.get('Content-Type').startsWith(type), path);

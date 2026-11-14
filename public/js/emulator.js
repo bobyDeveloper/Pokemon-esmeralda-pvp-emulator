@@ -1,4 +1,5 @@
 import { sha256 } from './storage.js';
+import { diagnostics as defaultDiagnostics } from './diagnostics.js';
 
 // Ordinals from Dingbat's src/dingbat/common/input.nim at the pinned revision.
 const INPUTS = Object.freeze({ UP: 0, DOWN: 1, LEFT: 2, RIGHT: 3, A: 4, B: 5, SELECT: 6, START: 7, L: 8, R: 9 });
@@ -45,7 +46,7 @@ function saveChipSize(length) {
 }
 
 /** One real core, one render loop, one Canvas. ROMs never leave this browser. */
-export function createEmulator({ canvas, storage, onStateChange, onError }) {
+export function createEmulator({ canvas, storage, onStateChange, onError, diagnostics = defaultDiagnostics }) {
   let module;
   let fs;
   let context;
@@ -72,11 +73,14 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
   let netLink = null;
   let pumping = false;
   let speed = 1;
+  let nextDiagnosticAt = 0;
   const sources = new Set();
   const heldButtons = new Set();
 
   const getState = () => ({ status, romName, romId, savedAt, persistence, muted, speed, audio: audioContext?.state ?? 'locked', linkPending, link: netLink?.state ?? 'inactive' });
-  const notify = () => onStateChange(getState());
+  const notify = () => {
+    const start = diagnostics?.now(); onStateChange(getState()); diagnostics?.time('notifyMs', start);
+  };
 
   function releaseButtons() {
     for (const button of heldButtons) module._setInput(INPUTS[button], 0);
@@ -119,6 +123,7 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
   }
 
   function pushAudio() {
+    const start = diagnostics?.now();
     const length = module._getAudioBufferLen();
     if (!length) return;
     try {
@@ -145,15 +150,18 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
       audioTime += buffer.duration / source.playbackRate.value;
     } finally {
       module._clearAudioBuffer();
+      diagnostics?.time('audioMs', start);
     }
   }
 
   function render() {
+    const start = diagnostics?.now();
     const pointer = module._wasm_fb_ptr();
     if (!pointer) return;
     // Read the current heap each time: Emscripten can grow its memory.
     image.data.set(new Uint8Array(module.memory.buffer, pointer, 240 * 160 * 4));
     context.putImageData(image, 0, 0);
+    diagnostics?.add('renders'); diagnostics?.time('canvasMs', start);
   }
 
   function fail(error) {
@@ -176,10 +184,13 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
     if (!session) return;
     // Bounded even if a broken transport or core keeps generating output.
     for (let count = 0; count < 32; count++) {
+      const start = diagnostics?.now();
       const length = module._netlink_drain(session.pointer, 16384);
+      diagnostics?.add('drainCalls'); diagnostics?.time('drainMs', start);
       if (!length) return;
       if (length < 0 || length > 16384) throw new Error('Longitud de salida Link inválida.');
       const bytes = new Uint8Array(module.memory.buffer, session.pointer, length).slice();
+      diagnostics?.wire('tx', bytes);
       session.onBytes(bytes);
       if (netLink !== session) return;
     }
@@ -187,13 +198,23 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
   }
 
   function pump() {
+    diagnostics?.add('pumpCalls');
     if (pumping || status !== 'running' || destroyed) return;
     pumping = true;
     try {
       let completed = 0;
       while (accumulator >= FRAME_TIME && completed < 4) {
         if (netLink) {
+          const start = diagnostics?.now();
           const result = module._netlink_tick();
+          diagnostics?.time('tickMs', start); diagnostics?.state(result);
+          if (diagnostics && diagnostics.now() >= nextDiagnosticAt) {
+            nextDiagnosticAt = diagnostics.now() + 1000;
+            const text = module.UTF8ToString(module._netlink_debug());
+            const number = key => Number(new RegExp(`(?:^| )${key}=(\\d+)`).exec(text)?.[1] ?? 0);
+            diagnostics.core({ leadWait: text.includes('lead_wait=true'), replyWait: text.includes('reply_wait=true'),
+              stalls: number('stalls'), clock: number('now'), peerClock: number('peer_clock') });
+          }
           drainLink();
           if (result === 3) {
             const message = module.UTF8ToString(module._netlink_error_msg());
@@ -207,7 +228,10 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
             break; // Preserve the frame debt. Never spin or emulate past a stall.
           }
           updateLinkState('connected');
-        } else module._loop_tick();
+        } else {
+          const start = diagnostics?.now(); module._loop_tick(); diagnostics?.time('soloMs', start);
+        }
+        diagnostics?.frame();
         pushAudio();
         accumulator -= FRAME_TIME;
         completed++;
@@ -221,9 +245,13 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
 
   function tick(time) {
     if (status !== 'running' || destroyed) return;
+    diagnostics?.raf();
     try {
       if (lastTime === null) lastTime = time - FRAME_TIME;
-      accumulator = Math.min(accumulator + (time - lastTime) * speed, FRAME_TIME * 4);
+      const debt = accumulator + (time - lastTime) * speed;
+      if (debt > FRAME_TIME * 4) diagnostics?.add('debtCapHits');
+      accumulator = Math.min(debt, FRAME_TIME * 4);
+      diagnostics?.gauge('debtMs', accumulator);
       lastTime = time;
       pump();
       animationFrame = requestAnimationFrame(tick);
@@ -251,6 +279,8 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
 
   function startLink({ isHost, onBytes, onEnd }) {
     reserveLink();
+    diagnostics?.reset(); nextDiagnosticAt = 0;
+    diagnostics?.setRole(isHost ? 'host' : 'guest');
     const pointer = module._malloc(16384);
     if (!pointer) { linkPending = false; notify(); throw new Error('No hay memoria para el transporte Link.'); }
     try {
@@ -281,13 +311,17 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
     let result;
     try {
       new Uint8Array(module.memory.buffer, pointer, bytes.length).set(bytes);
+      const start = diagnostics?.now();
       result = module._netlink_feed(pointer, bytes.length);
+      diagnostics?.time('feedMs', start); diagnostics?.add('feedCalls'); diagnostics?.wire('rx', bytes);
     } finally { module._free(pointer); }
     if (result !== 1) {
       const message = module.UTF8ToString(module._netlink_error_msg());
       throw new Error(message || 'El núcleo rechazó el protocolo Link.');
     }
     drainLink();
+    diagnostics?.add('feedWakeups');
+    if (accumulator < FRAME_TIME) diagnostics?.add('feedWithoutDebt');
     // In handshake, tick must report the specific rejection BEFORE generic
     // peer_done. A paused core waits for resume instead of advancing here.
     if (module._netlink_peer_done() && netLink.state !== 'handshake') { stopLink('peer-left', 'Rival desconectado.'); return; }
@@ -311,6 +345,7 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
     } catch (error) { message = error.message; }
     finally {
       netLink = null;
+      diagnostics?.suspend(); diagnostics?.setRole('solo');
       module._free(session.pointer);
       lastTime = null;
       accumulator = 0;
@@ -368,6 +403,7 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
     if (status !== 'running') return;
     cancelAnimationFrame(animationFrame);
     status = 'paused';
+    diagnostics?.suspend();
     releaseButtons();
     clearAudio();
     audioContext?.suspend().catch(() => {});
@@ -512,6 +548,7 @@ export function createEmulator({ canvas, storage, onStateChange, onError }) {
     setButton(button, pressed) {
       if (!(button in INPUTS) || !romId || status !== 'running') return;
       module._setInput(INPUTS[button], pressed ? 1 : 0);
+      diagnostics?.input();
       if (pressed) heldButtons.add(button);
       else heldButtons.delete(button);
     },

@@ -188,6 +188,26 @@ test('invalid incoming binary ends the session with bounded cleanup', async () =
   } finally { await f.link.destroy(); }
 });
 
+test('RTT diagnostic messages stay outside the core stream and are bounded independently', async () => {
+  const f = setup('host'); let feeds = 0;
+  f.emulator.feedLink = () => { feeds++; };
+  try {
+    await f.ready();
+    const channel = f.pc.channel;
+    channel.readyState = 'open'; channel.dispatchEvent(new Event('open'));
+    f.rooms.signal({ t: 'diagnostic-ready', session: f.link.session.id });
+    await wait(0);
+    channel.dispatchEvent(new MessageEvent('message', { data: 'emerald:diagnostic:ping:1' }));
+    channel.dispatchEvent(new MessageEvent('message', { data: 'emerald:diagnostic:ping:2' }));
+    assert.equal(feeds, 0);
+    assert.deepEqual(channel.sent.filter(x => typeof x === 'string'), ['emerald:diagnostic:pong:1']);
+    channel.dispatchEvent(new MessageEvent('message', { data: 'arbitrary text is not a diagnostic' }));
+    await wait(0);
+    assert.equal(f.link.getState().status, 'error');
+    assert.equal(feeds, 0);
+  } finally { await f.link.destroy(); }
+});
+
 test('different or missing ROM SHA-256 is rejected before constructing RTC and remains specific after close', async () => {
   for (const romId of ['b'.repeat(64), undefined]) {
     const f = setup();

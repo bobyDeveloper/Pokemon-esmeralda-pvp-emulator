@@ -158,18 +158,24 @@ test('RC experience with the real core, native Pointer Events and production res
   await t.test('CSS immersive fallback and native Fullscreen API keep one screen, all controls and a visible exit', async () => {
     await client.evaluate("Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, value: false })");
     await client.evaluate('app.immersive.toggle()');
-    for (const [width, height] of [[320, 568], [390, 844], [844, 390], [1920, 1080]]) {
+    for (const [width, height] of [[320, 568], [390, 844], [844, 390], [1920, 1080], [1080, 1920]]) {
       await viewport(client, width, height);
       const geometry = await client.evaluate(`(() => {
         const c = app.canvas.getBoundingClientRect(), exit = document.querySelector('#immersive-toggle').getBoundingClientRect();
+        const shell = document.querySelector('#console').getBoundingClientRect();
+        const ratio = innerWidth > innerHeight ? 1536 / 709 : 710 / 1536;
         return { single: app.canvas === originalCanvas && document.querySelectorAll('canvas').length === 1,
+          optimalWidth: Math.min(innerWidth, innerHeight * ratio), shellWidth: shell.width,
           buffer: [app.canvas.width, app.canvas.height], ratio: c.width / c.height,
           exit: exit.width > 0 && exit.height > 0 && exit.top >= 0 && exit.right <= innerWidth,
           hidden: ['#load-rom', '#session-toggle', '.help-toggle', '.app-footer'].every(s => document.querySelector(s).getClientRects().length === 0),
-          controls: [...document.querySelectorAll('[data-button]')].every(el => el.getBoundingClientRect().width > 0),
+          controls: [...document.querySelectorAll('[data-button]')].every(el => {
+            const r = el.getBoundingClientRect(); return r.width > 0 && r.left >= -.1 && r.top >= -.1 && r.right <= innerWidth + .1 && r.bottom <= innerHeight + .1;
+          }),
           scroll: document.documentElement.scrollWidth > innerWidth || document.documentElement.scrollHeight > innerHeight };
       })()`);
       assert.equal(geometry.single, true); assert.deepEqual(geometry.buffer, [240, 160]);
+      assert.ok(Math.abs(geometry.shellWidth - geometry.optimalWidth) < 1, `use the maximum uniform scale: ${JSON.stringify(geometry)}`);
       assert.ok(Math.abs(geometry.ratio - 1.5) < .01); assert.equal(geometry.exit, true);
       assert.equal(geometry.hidden, true); assert.equal(geometry.controls, true); assert.equal(geometry.scroll, false);
     }
@@ -227,7 +233,7 @@ test('RC experience with the real core, native Pointer Events and production res
     assert.equal(await client.evaluate('app.emulator.exportSave().bytes.every(b => b === 0x44)'), true);
     await client.evaluate(`(async () => {
       app.emulator.pause(); await app.emulator.persist();
-      const db = await new Promise((resolve, reject) => { const r = indexedDB.open('emerald-pvp', 2); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      const db = await new Promise((resolve, reject) => { const r = indexedDB.open('emerald-pvp', 3); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
       await new Promise((resolve, reject) => {
         const tx = db.transaction('saves', 'readwrite'), store = tx.objectStore('saves');
         const r = store.get(app.emulator.getState().romId);
@@ -240,7 +246,7 @@ test('RC experience with the real core, native Pointer Events and production res
     await client.evaluate("document.querySelector('#continue-rom').click()");
     await until(client, "app.emulator.getState().status === 'paused' && !app.emulator.getState().persistence");
     await delay(2100);
-    const preserved = await client.evaluate(`new Promise(resolve => { const r = indexedDB.open('emerald-pvp', 2); r.onsuccess = () => {
+    const preserved = await client.evaluate(`new Promise(resolve => { const r = indexedDB.open('emerald-pvp', 3); r.onsuccess = () => {
       const db = r.result, tx = db.transaction('saves'), q = tx.objectStore('saves').get(app.emulator.getState().romId);
       q.onsuccess = () => resolve(q.result.bytes[7]); tx.oncomplete = () => db.close();
     }; })`);
@@ -257,6 +263,7 @@ test('RC experience with the real core, native Pointer Events and production res
     const built = await page(browser, true, preview);
     try {
       await app(built);
+      assert.equal(await built.evaluate('globalThis.emeraldDiagnostics === undefined && !document.querySelector(".performance-monitor")'), true, 'ordinary production visits do not start profiling');
       const loads = [];
       for (let i = 0; i < 5; i++) {
         if (i) { await built.call('Network.clearBrowserCache'); await reload(built); }
@@ -278,6 +285,55 @@ test('RC experience with the real core, native Pointer Events and production res
       assert.deepEqual(built.errors, []);
       results.productionLoads = loads;
     } finally { await built.evaluate('app?.emulator.destroy()').catch(() => {}); await built.close(); }
+  });
+  await t.test('installed-app metadata and simulated iPhone standalone mode start immersive with a usable exit', async () => {
+    const installed = await page(browser, true, preview);
+    try {
+      await installed.call('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(navigator, 'standalone', { value: true })" });
+      await installed.call('Page.reload'); await app(installed);
+      await until(installed, 'app.immersive.active()');
+      assert.equal(await installed.evaluate("document.querySelector('link[rel=manifest]').getAttribute('href')"), '/app.webmanifest');
+      assert.equal(await installed.evaluate("document.querySelector('meta[name=apple-mobile-web-app-capable]').content"), 'yes');
+      const manifest = await fetch(preview + '/app.webmanifest');
+      assert.match(manifest.headers.get('content-type'), /application\/manifest\+json/);
+      assert.equal((await manifest.json()).display, 'standalone');
+      await installed.evaluate("Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, value: false }); app.immersive.toggle()");
+      assert.equal(await installed.evaluate('app.immersive.active()'), false);
+    } finally { await installed.evaluate('app.emulator.destroy()').catch(() => {}); await installed.close(); }
+  });
+  await t.test('IndexedDB v2 upgrades to v3 without replacing existing battery or authorized ROM identity', async () => {
+    const freshBrowser = await startBrowser(), freshControl = await cdpSocket(freshBrowser.address);
+    let migration;
+    try {
+      migration = await page(freshBrowser); // Suppress main until the v2 fixture exists.
+      await migration.evaluate(`(async () => {
+        const { sha256 } = await import('/js/storage.js');
+        const romId = await sha256(Uint8Array.from(atob('${bytes64}'), c => c.charCodeAt(0)));
+        const bytes = new Uint8Array(32768).fill(0x55), checksum = await sha256(bytes);
+        const db = await new Promise((resolve, reject) => {
+          const r = indexedDB.open('emerald-pvp', 2);
+          r.onupgradeneeded = () => { r.result.createObjectStore('saves', { keyPath: 'romId' }); r.result.createObjectStore('local-access'); };
+          r.onerror = () => reject(r.error); r.onsuccess = () => resolve(r.result);
+        });
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(['saves', 'local-access'], 'readwrite');
+          tx.objectStore('saves').put({ romId, bytes, checksum, name: 'existing.gba', updatedAt: 1 });
+          tx.objectStore('local-access').put({ romId, name: 'existing.gba', handle: null }, 'last');
+          tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
+        }); db.close();
+      })()`);
+      await reload(migration);
+      await until(migration, "!document.querySelector('#continue-rom').hidden");
+      assert.equal(await migration.evaluate("import('/js/storage.js').then(s => s.romAccess.get()).then(r => r.name)"), 'existing.gba');
+      await select(migration);
+      await until(migration, "app.emulator.getState().status === 'running'");
+      assert.equal(await migration.evaluate('app.emulator.exportSave().bytes.every(b => b === 0x55)'), true);
+      assert.equal(await migration.evaluate("new Promise(resolve => { const r = indexedDB.open('emerald-pvp'); r.onsuccess = () => { resolve(r.result.version); r.result.close(); }; })"), 3);
+      assert.deepEqual(migration.errors, []);
+    } finally {
+      await migration?.evaluate('globalThis.app?.emulator.destroy()').catch(() => {}); await migration?.close().catch(() => {});
+      await freshControl.call('Browser.close').catch(() => {}); freshControl.socket.close(); freshBrowser.child.kill();
+    }
   });
   assert.deepEqual(client.errors, []);
   await writeFile(resolve('artifacts/rc-experience-results.json'), JSON.stringify(results, null, 2));

@@ -4,6 +4,11 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#101016">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Emerald PvP">
+    <link rel="manifest" href="/app.webmanifest">
+    <link rel="apple-touch-icon" href="/icon.png">
     <meta name="description" content="Emerald PVP. Una consola de bolsillo, dos formas de jugar. Interfaz adaptable inspirada en Game Boy Advance.">
     <title>Emerald PVP · La consola</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2385e5b5' d='m16 2 13 10-13 18L3 12Z'/%3E%3Cpath fill='%233b9276' d='M3 12h26L16 30Z'/%3E%3C/svg%3E">
@@ -140,6 +145,7 @@
         <button type="button" id="reset-game" disabled>Reiniciar</button>
         <button type="button" id="import-save" disabled>Importar .sav</button>
         <button type="button" id="export-save" disabled>Exportar .sav</button>
+        <button type="button" id="export-backup" class="room-opener" hidden>Exportar respaldo anterior .sav</button>
         <button type="button" id="open-room" class="room-opener">Salas</button>
       </div>
       <label class="sound-option"><input type="checkbox" id="sound-enabled" checked> Sonido activado</label>
@@ -185,7 +191,19 @@
         <button type="button" id="admin-logout" hidden>Cerrar sesión</button>
         <button type="button" id="admin-health" class="room-opener" hidden>Verificar diagnóstico</button>
       </div>
-      <p class="help-note">Los archivos de prueba son privados. Una partida local existente tiene prioridad sobre la plantilla; cerrar sesión revoca el acceso a nuevas descargas.</p>
+      <section id="admin-save-choice" hidden aria-label="Elegir partida">
+        <p class="help-note">Ya tienes una partida local para esta ROM. Puedes continuarla o elegir la plantilla privada.</p>
+        <div class="session-grid">
+          <button type="button" id="admin-continue">Continuar partida local</button>
+          <button type="button" id="admin-template">Usar plantilla privada…</button>
+        </div>
+        <div id="admin-replace-confirmation" hidden>
+          <p class="help-note">Se guardará y verificará un respaldo local antes de reemplazar tu progreso. Puedes exportarlo después desde ··· → Exportar respaldo anterior .sav, incluso sin sesión Admin.</p>
+          <label class="sound-option"><input type="checkbox" id="admin-replace-consent"> Autorizo reemplazar mi partida local por la plantilla.</label>
+          <div class="session-grid"><button type="button" id="admin-replace" class="room-opener" disabled>Respaldar y reemplazar</button></div>
+        </div>
+      </section>
+      <p class="help-note">Autenticarse no sube archivos al almacén. Cerrar sesión revoca nuevas descargas y conserva tu progreso local.</p>
     </dialog>
 
     <input id="rom-file" type="file" accept=".gba,application/octet-stream" hidden>

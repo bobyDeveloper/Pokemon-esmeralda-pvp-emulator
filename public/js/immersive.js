@@ -31,6 +31,9 @@ export function createImmersive(button, onChange) {
   document.addEventListener('fullscreenchange', changed);
   const keydown = event => { if (event.key === 'Escape' && active() && !document.fullscreenElement) apply(false); };
   window.addEventListener('keydown', keydown);
+  // CSS 100dvh follows browser chrome/orientation without locking a stale
+  // visualViewport pixel height during mobile zoom/rotation transitions.
+  if (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true) apply(true);
   return { active, toggle, destroy() {
     button.removeEventListener('click', toggle);
     document.removeEventListener('fullscreenchange', changed);
